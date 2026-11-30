@@ -705,6 +705,27 @@ bool application_impl::handle_block(const graphene::net::block_message& blk_msg,
                     graphene::net::block_timestamp_in_future_exception,
                     "Rejecting block with timestamp in the future", );
 
+   // A block at or below our head. During sync another peer can deliver a block first and the copy of the
+   // peer it was asked from comes late, by then older than the fork database keeps: pushing it fails with
+   // "attempting to push a block that is too old", and the P2P code disconnected that peer as one that
+   // offered an invalid block. A block we already have is not an error of the peer; one on another branch
+   // at or below the last irreversible block is a fork we cannot switch to, which the P2P code handles by
+   // no longer fetching sync blocks from that peer and keeping it connected.
+   const uint32_t block_num = blk_msg.block.block_num();
+   if( block_num <= _chain_db->head_block_num() )
+   {
+      if( is_included_block( blk_msg.block_id ) )
+      {
+         dlog( "Block #${n} ${id} is already in our chain, skipping it", ("n", block_num)("id", blk_msg.block_id) );
+         return false;
+      }
+      const uint32_t last_irreversible = _chain_db->get_dynamic_global_properties().last_irreversible_block_num;
+      if( block_num <= last_irreversible )
+         FC_THROW_EXCEPTION( graphene::net::block_older_than_undo_history,
+                             "Block #${n} ${id} is on a fork at or below our last irreversible block #${lib}",
+                             ("n", block_num)("id", blk_msg.block_id)("lib", last_irreversible) );
+   }
+
    try {
       const uint32_t skip = (_is_block_producer | _force_validate) ?
                                database::skip_nothing : database::skip_transaction_signatures;
